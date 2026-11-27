@@ -1,0 +1,31 @@
+# LangChain / LangGraph
+langchain>=1.0
+langchain-core>=1.0
+langchain-community>=0.4
+langchain-classic>=1.0          # ParentDocumentRetriever, CacheBackedEmbeddings, LocalFileStore
+langchain-text-splitters>=1.0
+langchain-experimental>=0.4     # SemanticChunker
+langchain-openai>=1.0
+langchain-groq>=1.0              # chat LLM via Groq
+langchain-huggingface>=1.0      # open embedding model (bge / e5)
+langchain-tavily>=0.2           # web fallback
+langgraph>=1.0
+
+# Retrieval + models
+faiss-cpu
+rank_bm25
+sentence-transformers           # bge-reranker cross-encoder + bge embeddings
+tiktoken
+
+# Parsing
+pymupdf
+pymupdf4llm                     # layout-aware (markdown, headings, tables)
+
+# Eval / UI / utils
+numpy
+pandas
+matplotlib
+pyyaml
+python-dotenv
+streamlit
+pytest

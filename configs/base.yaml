@@ -1,0 +1,76 @@
+# Every experiment reads this file. Override any key from the CLI:
+#   python run.py eval -c configs/base.yaml --set retrieval.method=bm25 --set chunking.strategy=fixed
+run_name: base
+
+paths:
+  corpus: data/corpus.yaml
+  gold: data/gold.jsonl
+  pdf_dir: data/pdfs
+  parsed_dir: data/cache/parsed
+  emb_cache: data/cache/embeddings
+  runs_dir: runs
+  figures_dir: reports/figures
+
+parser: pymupdf            # pymupdf | pymupdf4llm (layout-aware, markdown headings)
+
+chunking:
+  strategy: structure      # fixed | structure | semantic | hierarchical
+  params: {max_tokens: 1024}
+  presets:                 # params used when a strategy is picked in the app's Ask tab
+    fixed: {chunk_size: 512, chunk_overlap: 51}
+    structure: {max_tokens: 1024}
+    semantic: {threshold_type: percentile, threshold_amount: 95, min_chunk_size: 200}
+    hierarchical: {parent_tokens: 1500, child_tokens: 200}
+  context_header: false    # prepend "title | section" to each chunk before embedding
+
+embeddings:
+  model: openai:text-embedding-3-small   # or huggingface:BAAI/bge-small-en-v1.5 (local, free), fake:256 (tests)
+
+llm:
+  model: openai:gpt-4o-mini        # or groq:openai/gpt-oss-120b (needs GROQ_API_KEY)
+  judge_model: openai:gpt-4o-mini
+
+retrieval:
+  method: dense            # dense | bm25 | mmr | rrf | cc
+  k: 10                    # final number of chunks returned
+  depth: 50                # candidates taken from EACH side before fusion
+  rrf_k: 60
+  alpha: 0.5               # CC weight on dense
+  norm: minmax             # minmax | zscore | theoretical
+  rerank: null             # e.g. BAAI/bge-reranker-base
+  rerank_top: 30           # rerank this many fused candidates
+  query_transform: none    # none | multi_query | hyde
+
+agent:
+  grade_top: 6             # grade this many retrieved chunks
+  min_relevant: 2          # fewer relevant chunks than this -> rewrite
+  max_rewrites: 2
+  max_regenerations: 1
+  web_results: 3
+
+eval:
+  generation: false        # also run answer correctness + faithfulness (LLM judge)
+
+# ---- experiment grids (used by `run.py chunking` / `run.py retrieval`) ----
+experiments:
+  chunking:                # retriever held fixed at dense while these vary
+    - {name: fixed-256-0,    strategy: fixed,     params: {chunk_size: 256,  chunk_overlap: 0}}
+    - {name: fixed-512-0,    strategy: fixed,     params: {chunk_size: 512,  chunk_overlap: 0}}
+    - {name: fixed-512-10%,  strategy: fixed,     params: {chunk_size: 512,  chunk_overlap: 51}}
+    - {name: fixed-512-20%,  strategy: fixed,     params: {chunk_size: 512,  chunk_overlap: 102}}
+    - {name: fixed-1024-10%, strategy: fixed,     params: {chunk_size: 1024, chunk_overlap: 102}}
+    - {name: structure,      strategy: structure, params: {max_tokens: null}}
+    - {name: structure-cap1k, strategy: structure, params: {max_tokens: 1024}}
+    - {name: semantic-p95,   strategy: semantic,  params: {threshold_type: percentile, threshold_amount: 95, min_chunk_size: 200}}
+    - {name: hierarchical,   strategy: hierarchical, params: {parent_tokens: 1500, child_tokens: 200}}
+
+  retrieval:               # each entry is a set of overrides on top of the base config
+    - {name: dense-openai,   retrieval.method: dense}
+    - {name: dense-bge,      retrieval.method: dense, embeddings.model: "huggingface:BAAI/bge-small-en-v1.5"}
+    - {name: bm25,           retrieval.method: bm25}
+    - {name: mmr,            retrieval.method: mmr}
+    - {name: rrf-60,         retrieval.method: rrf, retrieval.rrf_k: 60}
+    - {name: cc-0.5-minmax,  retrieval.method: cc, retrieval.alpha: 0.5, retrieval.norm: minmax}
+    - {name: cc+rerank,      retrieval.method: cc, retrieval.rerank: BAAI/bge-reranker-base}
+    - {name: cc+multiquery,  retrieval.method: cc, retrieval.query_transform: multi_query}
+    - {name: cc+hyde,        retrieval.method: cc, retrieval.query_transform: hyde}
