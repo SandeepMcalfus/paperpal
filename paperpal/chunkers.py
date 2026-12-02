@@ -1,4 +1,4 @@
-"""Chunking strategies built on LangChain splitters.
+"""Four chunking strategies (fixed, structure, semantic, hierarchical) built on LangChain splitters.
 
 Every strategy returns LangChain `Document`s with the same metadata:
     paper_id, title, strategy, chunk_index, chunk_id,
@@ -21,7 +21,8 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter, TokenTextSp
 
 from .ingest import paper_text
 
-STRATEGIES = ("fixed",)
+STRATEGIES = ("fixed", "structure", "semantic", "hierarchical")
+ALIASES = {"parent_child": "hierarchical"}  # old name, still accepted
 ENC = tiktoken.get_encoding("cl100k_base")
 
 
@@ -105,14 +106,57 @@ def recursive_splitter(chunk_tokens: int, overlap_tokens: int = 0) -> RecursiveC
     )
 
 
+def child_splitter(params: dict) -> RecursiveCharacterTextSplitter:
+    """Splitter for the small child chunks of the hierarchical strategy (default 200 tokens, 20 overlap)."""
+    return recursive_splitter(params.get("child_tokens", 200), params.get("child_overlap", 20))
+
+
+def _split_sections(text, sections, max_tokens, overlap):
+    """Turn detected sections into chunks; shared by the structure and hierarchical strategies.
+
+    Each section becomes one chunk. If max_tokens is set and a section is longer, it is re-split
+    with the recursive splitter, and any piece under 20 tokens (usually a lone heading) is merged
+    into its neighbour. Returns (pieces, spans) with spans as char offsets into `text`.
+    """
+    pieces, spans = [], []
+    for _, s, e in sections:
+        body = text[s:e]
+        lead = len(body) - len(body.lstrip())
+        body = body.strip()
+        s += lead
+        if not body:
+            continue
+        if max_tokens and n_tokens(body) > max_tokens:
+            sub = recursive_splitter(max_tokens, overlap).split_text(body)
+            merged: list[tuple[int, int]] = []
+            for a, b in locate(sub, body):  # don't leave a heading alone as a 2-token chunk
+                if merged and n_tokens(body[merged[-1][0]:merged[-1][1]]) < 20:
+                    merged[-1] = (merged[-1][0], b)
+                else:
+                    merged.append((a, b))
+            if len(merged) > 1 and n_tokens(body[merged[-1][0]:merged[-1][1]]) < 20:
+                tail = merged.pop()
+                merged[-1] = (merged[-1][0], tail[1])
+            for a, b in merged:
+                pieces.append(body[a:b])
+                spans.append((s + a, s + b))
+        else:
+            pieces.append(body)
+            spans.append((s, s + len(body)))
+    return pieces, spans
+
+
 # --------------------------------------------------------------------------- main entry
 def chunk_paper(paper: dict, strategy: str, params: dict | None = None, embeddings=None) -> list[Document]:
     """Split one paper with the given strategy and return Documents with the metadata listed above.
 
-    strategy: fixed.
-    params: strategy settings, e.g. {"chunk_size": 512, "chunk_overlap": 50}.
+    strategy: fixed | structure | semantic | hierarchical ("parent_child" is accepted as an alias).
+    params: strategy settings, e.g. {"chunk_size": 512} for fixed or {"max_tokens": 1024} for structure.
+    embeddings: required only for semantic chunking. For hierarchical this returns the parent
+    sections; the child split happens in indexing.py.
     """
     params = params or {}
+    strategy = ALIASES.get(strategy, strategy)
     text, page_starts = paper_text(paper)
     sections = section_spans(text)
 
@@ -125,6 +169,26 @@ def chunk_paper(paper: dict, strategy: str, params: dict | None = None, embeddin
         pieces = splitter.split_text(text)
         spans = locate(pieces, text)
 
+    elif strategy == "structure":
+        pieces, spans = _split_sections(text, sections, params.get("max_tokens"), params.get("chunk_overlap", 0))
+
+    elif strategy == "hierarchical":
+        # Returns the PARENTS. The child split happens inside ParentDocumentRetriever (indexing.py).
+        pieces, spans = _split_sections(text, sections, params.get("parent_tokens", 1500), 0)
+
+    elif strategy == "semantic":
+        if embeddings is None:
+            raise ValueError("semantic chunking needs an embeddings model")
+        from langchain_experimental.text_splitter import SemanticChunker
+
+        splitter = SemanticChunker(
+            embeddings,
+            breakpoint_threshold_type=params.get("threshold_type", "percentile"),
+            breakpoint_threshold_amount=params.get("threshold_amount"),
+            min_chunk_size=params.get("min_chunk_size", 200),
+        )
+        pieces = splitter.split_text(text)
+        spans = locate(pieces, text)
     else:
         raise ValueError(f"unknown strategy {strategy!r}, choose from {STRATEGIES}")
 

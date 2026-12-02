@@ -1,5 +1,6 @@
 """Chunkers on a synthetic 3-page 'paper' (no PDF or API needed)."""
 import pytest
+from langchain_core.embeddings import DeterministicFakeEmbedding
 
 from paperpal.chunkers import chunk_paper, find_headings, section_spans
 from paperpal.ingest import paper_text
@@ -19,6 +20,9 @@ PAPER = {
 
 @pytest.mark.parametrize("strategy,params", [
     ("fixed", {"chunk_size": 128, "chunk_overlap": 16}),
+    ("structure", {"max_tokens": None}),
+    ("structure", {"max_tokens": 200}),
+    ("hierarchical", {"parent_tokens": 400}),
 ])
 def test_chunks_cover_text_and_map_to_pages(strategy, params):
     docs = chunk_paper(PAPER, strategy, params)
@@ -41,8 +45,13 @@ def test_fixed_respects_size_and_overlap():
 def test_headings_detected_and_sections_attached():
     names = [h for h, _ in find_headings(paper_text(PAPER)[0])]
     assert {"Abstract", "1 Introduction", "2 Method", "3 Results", "References"} <= set(names)
-    docs = chunk_paper(PAPER, "fixed", {"chunk_size": 128})
+    docs = chunk_paper(PAPER, "structure", {})
     assert any(d.metadata["section"] == "2 Method" for d in docs)
+
+
+def test_structure_never_orphans_a_heading():
+    docs = chunk_paper(PAPER, "structure", {"max_tokens": 200})
+    assert min(d.metadata["n_tokens"] for d in docs) >= 20
 
 
 def test_tiny_sections_are_merged():
@@ -51,9 +60,14 @@ def test_tiny_sections_are_merged():
     assert "2 Table Row" not in names
 
 
+def test_semantic_with_fake_embeddings():
+    docs = chunk_paper(PAPER, "semantic", {"threshold_amount": 80}, DeterministicFakeEmbedding(size=32))
+    assert len(docs) >= 2 and all(d.metadata["pages"] for d in docs)
+
+
 def test_page_level_metrics_are_chunker_independent():
     ev = [{"paper_id": "0000.00001", "pages": [2]}]
-    for strategy in ("fixed",):
+    for strategy in ("fixed", "structure"):
         docs = chunk_paper(PAPER, strategy, {"chunk_size": 128})
         hit = [d.metadata for d in docs if 2 in d.metadata["pages"]][:1]
         assert retrieval_metrics(hit, ev)["recall@5"] == 1.0
