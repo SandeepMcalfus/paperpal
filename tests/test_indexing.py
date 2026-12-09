@@ -30,11 +30,17 @@ def test_bm25_finds_exact_terms():
     assert idx.bm25_upper_bound("in-batch negatives") > idx.bm25_search("in-batch negatives", 1)[0][1]
 
 
-def test_single_retrievers_return_k_docs():
+def test_hybrid_methods_return_k_docs_with_source_ranks():
     idx = Index(DOCS, DeterministicFakeEmbedding(size=32))
-    for method in ("dense", "bm25", "mmr"):
-        docs = Retriever(idx, {"method": method, "k": 3}).search("reciprocal rank fusion k")
+    for method in ("dense", "bm25", "mmr", "rrf", "cc"):
+        r = Retriever(idx, {"method": method, "k": 3, "depth": 6, "alpha": 0.5, "norm": "theoretical"})
+        docs = r.search("reciprocal rank fusion k")
         assert 1 <= len(docs) <= 3
+        if method in ("rrf", "cc"):
+            assert "dense_rank" in docs[0].metadata and "bm25_rank" in docs[0].metadata
+    # with alpha=0 CC is pure BM25, so the exact-term doc must win
+    r = Retriever(idx, {"method": "cc", "k": 1, "depth": 6, "alpha": 0.0, "norm": "minmax"})
+    assert r.search("reciprocal rank fusion")[0].metadata["chunk_id"] == "c2"
 
 
 def test_index_add():
