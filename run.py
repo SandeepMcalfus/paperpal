@@ -242,11 +242,18 @@ def cmd_agent(cfg, args):
     """`run.py agent`: compare the plain pipeline (retrieve once, then answer) with the LangGraph agent.
 
     For every gold question, both answer and an LLM judge scores correctness and faithfulness. Records
-    latency, LLM calls and the agent's path, prints a line per question and a summary per system, and
-    logs the run.
+    latency, LLM calls, tokens (every LLM call a system makes, judge excluded) and the agent's path,
+    prints a line per question, a summary per system, a by-type comparison and the questions where
+    only one system is correct, then logs the run.
     """
-    from paperpal.generate import generate_answer, format_context
+    from langchain_core.callbacks import get_usage_metadata_callback
+
+    from paperpal.generate import IDK, format_context, generate_answer
     from paperpal.graph import build_agent, run_agent
+
+    def total_tokens(cb) -> int:
+        """Sum total_tokens over every model the callback saw (the agent and pipeline share one model)."""
+        return sum(u.get("total_tokens", 0) for u in cb.usage_metadata.values())
 
     gold = load_gold(cfg["paths"]["gold"])
     _, emb, index, retriever, _ = build_pipeline(cfg, need_llm=True)
@@ -255,30 +262,45 @@ def cmd_agent(cfg, args):
 
     rows = {"pipeline": [], "agent": []}
     for q in gold:
-        t0 = time.perf_counter()
-        docs = retriever.search(q["question"])
-        msg = generate_answer(llm, q["question"], docs)
-        ms = (time.perf_counter() - t0) * 1000
-        j = judge(judge_llm, q, msg.content, format_context(docs))
-        rows["pipeline"].append({"id": q["id"], "type": q.get("type"), "correct": j.correct, "faithful": j.faithful,
-                                 "latency_ms": ms, "llm_calls": 1 + retriever.pop_llm_calls(),
-                                 "tokens": (msg.usage_metadata or {}).get("total_tokens", 0)})
+        base = {"id": q["id"], "type": q.get("type", "?")}
 
-        t0 = time.perf_counter()
-        out = run_agent(agent, q["question"])
-        ms = (time.perf_counter() - t0) * 1000
+        with get_usage_metadata_callback() as cb:  # counts query-transform calls too, not just the answer
+            t0 = time.perf_counter()
+            docs = retriever.search(q["question"])
+            msg = generate_answer(llm, q["question"], docs)
+            ms = (time.perf_counter() - t0) * 1000
+        j = judge(judge_llm, q, msg.content, format_context(docs))
+        rows["pipeline"].append({**base, "answer": msg.content, "correct": j.correct, "faithful": j.faithful,
+                                 "judge_reason": j.reason, "abstained": IDK in msg.content, "latency_ms": ms,
+                                 "llm_calls": 1 + retriever.pop_llm_calls(), "tokens": total_tokens(cb)})
+
+        with get_usage_metadata_callback() as cb:  # router, graders, rewrites, generations, grounding checks
+            t0 = time.perf_counter()
+            out = run_agent(agent, q["question"])
+            ms = (time.perf_counter() - t0) * 1000
         j = judge(judge_llm, q, out["answer"], format_context(out.get("relevant", [])))
-        rows["agent"].append({"id": q["id"], "type": q.get("type"), "correct": j.correct, "faithful": j.faithful,
-                              "latency_ms": ms, "llm_calls": out["llm_calls"], "tokens": 0, "path": out["path"]})
+        rows["agent"].append({**base, "answer": out["answer"], "correct": j.correct, "faithful": j.faithful,
+                              "judge_reason": j.reason, "abstained": IDK in out["answer"], "latency_ms": ms,
+                              "llm_calls": out["llm_calls"], "tokens": total_tokens(cb),
+                              "source": out.get("source"), "grounded": out.get("grounded"), "path": out["path"]})
         print(f"{q['id']:<8} pipeline={'✓' if rows['pipeline'][-1]['correct'] else '✗'} "
               f"agent={'✓' if j.correct else '✗'}  path: {' → '.join(out['path'])}")
 
     result = {k: {"summary": summarize_generation(v), "rows": v} for k, v in rows.items()}
-    for k in rows:
-        s = result[k]["summary"]
-        print(f"\n{k}: correct={s['correctness']} faithful={s['faithfulness']} p95={s['p95_ms']}ms "
-              f"llm_calls/q={s['llm_calls_per_q']}")
-        print("  by type:", json.dumps(s["by_type"]))
+    print_table([(k, result[k]["summary"]) for k in rows],
+                ("correctness", "faithfulness", "p50_ms", "p95_ms", "llm_calls_per_q", "tokens_per_answer"))
+
+    types = sorted({r["type"] for r in rows["pipeline"]})
+    print(f"{'type':<14}{'n':>4}{'pipe correct':>14}{'agent correct':>15}{'pipe faithful':>15}{'agent faithful':>16}")
+    for t in types:
+        p, a = result["pipeline"]["summary"]["by_type"][t], result["agent"]["summary"]["by_type"][t]
+        print(f"{t:<14}{p['n']:>4}{p['correct']:>14}{a['correct']:>15}{p['faithful']:>15}{a['faithful']:>16}")
+
+    pairs = list(zip(rows["pipeline"], rows["agent"]))
+    result["agent_only_correct"] = [p["id"] for p, a in pairs if a["correct"] and not p["correct"]]
+    result["pipeline_only_correct"] = [p["id"] for p, a in pairs if p["correct"] and not a["correct"]]
+    print(f"\nagent correct, pipeline wrong: {result['agent_only_correct'] or '-'}")
+    print(f"pipeline correct, agent wrong: {result['pipeline_only_correct'] or '-'}")
     print("run ->", save_run(cfg, "agent", cfg["run_name"], result))
 
 

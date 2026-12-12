@@ -169,7 +169,8 @@ def save_run(cfg: dict, kind: str, name: str, result: dict) -> Path:
 
 def print_table(rows: list[tuple[str, dict]], cols=("recall@5", "recall@10", "mrr", "ndcg@10", "p95_ms", "ctx_tokens@5")):
     """Print a fixed-width comparison table: one line per (name, summary) pair, one column per metric."""
-    print("\n" + f"{'config':<22}" + "".join(f"{c:>13}" for c in cols))
+    w = max(13, max(len(c) for c in cols) + 2)  # long metric names must not run into each other
+    print("\n" + f"{'config':<22}" + "".join(f"{c:>{w}}" for c in cols))
     for name, s in rows:
-        print(f"{name:<22}" + "".join(f"{s.get(c, ''):>13}" for c in cols))
+        print(f"{name:<22}" + "".join(f"{s.get(c, ''):>{w}}" for c in cols))
     print()
